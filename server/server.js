@@ -6,7 +6,10 @@ import dotenv from 'dotenv';
 import authRouter from './routes/auth.js';
 import emergencyRouter from './routes/emergency.js';
 import seedRouter from './routes/seed.js';
-import { onlineUsers } from './services/coordinationEngine.js';
+import hospitalsRouter from './routes/hospitals.js';
+import statsRouter from './routes/stats.js';
+import campsRouter from './routes/camps.js';
+import { onlineUsers, catchUpDonor } from './services/coordinationEngine.js';
 
 dotenv.config();
 
@@ -32,6 +35,9 @@ app.use(express.json());
 app.use('/api/auth', authRouter);
 app.use('/api/emergency', emergencyRouter);
 app.use('/api/seed', seedRouter);
+app.use('/api/hospitals', hospitalsRouter);
+app.use('/api/stats', statsRouter);
+app.use('/api/camps', campsRouter);
 
 app.get('/', (req, res) => {
   res.json({
@@ -50,9 +56,11 @@ io.on('connection', (socket) => {
     if (userId) {
       onlineUsers.set(userId, socket.id);
       console.log(`[Socket] Authenticated user [${userId}] (${role}) on socket ${socket.id}`);
-      
-      // Let the client know authentication succeeded
       socket.emit('authenticated', { success: true });
+
+      if (role === 'donor') {
+        catchUpDonor(userId, io);
+      }
     }
   });
 

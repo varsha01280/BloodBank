@@ -32,7 +32,7 @@ const requireAdmin = (req, res, next) => {
 // Register Route
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, phone, password, bloodGroup, age, gender, weight, lastDonationDate, location, role } = req.body;
+    const { name, email, phone, password, bloodGroup, age, gender, weight, lastDonationDate, location, role, eligibility } = req.body;
 
     if (!name || !email || !phone || !password || !bloodGroup) {
       return res.status(400).json({ error: 'Missing required registration fields' });
@@ -48,6 +48,11 @@ router.post('/register', async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
 
+    // If the donor eligibility quiz was submitted and failed, don't surface
+    // them as available to be matched until they update their profile —
+    // but still create the account (this is a self-screen, not a hard block).
+    const eligibilityPassed = eligibility ? !!eligibility.passed : true;
+
     // Create user
     const newUser = await db.User.create({
       name,
@@ -59,8 +64,9 @@ router.post('/register', async (req, res) => {
       gender: gender || 'Other',
       weight: Number(weight) || 70,
       lastDonationDate: lastDonationDate || '',
-      isAvailable: true,
+      isAvailable: role === 'donor' ? eligibilityPassed : true,
       role: role || 'donor',
+      eligibility: eligibility || null,
       location: location || { lat: 12.9716, lng: 77.5946 } // Default Bengaluru coordinates
     });
 
@@ -200,6 +206,21 @@ router.delete('/users/:id', requireAuth, requireAdmin, async (req, res) => {
   } catch (error) {
     console.error('Admin delete user error:', error);
     res.status(500).json({ error: 'Server error deleting user' });
+  }
+});
+
+// Admin: toggle verified badge on a hospital or donor
+router.put('/users/:id/verify', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { verified } = req.body;
+    const updated = await db.User.findByIdAndUpdate(id, { verified: !!verified });
+    if (!updated) return res.status(404).json({ error: 'User not found' });
+    const { password, ...rest } = updated;
+    res.json(rest);
+  } catch (error) {
+    console.error('Admin verify user error:', error);
+    res.status(500).json({ error: 'Server error verifying user' });
   }
 });
 

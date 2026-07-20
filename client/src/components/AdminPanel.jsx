@@ -6,6 +6,7 @@ const AdminPanel = ({ onClose }) => {
   const [email, setEmail] = useState('admin@lifelink.org');
   const [password, setPassword] = useState('');
   const [users, setUsers] = useState([]);
+  const [tab, setTab] = useState('donors'); // 'donors' | 'hospitals'
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -56,6 +57,34 @@ const AdminPanel = ({ onClose }) => {
     }
   };
 
+  const handleToggleVerify = async (id, currentValue) => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/users/${id}/verify`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ verified: !currentValue })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Update failed');
+      setUsers(prev => prev.map(u => (u._id === id ? { ...u, verified: data.verified } : u)));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleNotifyLowStock = async (id, name) => {
+    try {
+      const res = await fetch(`${API_BASE}/hospitals/${id}/notify-low-stock`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to notify');
+      window.alert(data.message);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const visibleUsers = users.filter(u => (tab === 'hospitals' ? u.role === 'hospital' : u.role !== 'hospital'));
+
   return (
     <div style={{
       position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.6)',
@@ -95,24 +124,67 @@ const AdminPanel = ({ onClose }) => {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
               {error && <div style={{ color: '#991B1B', fontSize: '0.8rem' }}>{error}</div>}
-              <div style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: 700 }}>{users.length} registered users</div>
-              {users.map(u => (
+
+              <div style={{ display: 'flex', gap: '0.4rem' }}>
+                <button onClick={() => setTab('donors')} style={{
+                  flex: 1, padding: '0.5rem', borderRadius: 8, fontWeight: 700, fontSize: '0.8rem',
+                  background: tab === 'donors' ? '#1E293B' : '#F1F5F9', color: tab === 'donors' ? '#fff' : '#334155'
+                }}>Donors & Admins</button>
+                <button onClick={() => setTab('hospitals')} style={{
+                  flex: 1, padding: '0.5rem', borderRadius: 8, fontWeight: 700, fontSize: '0.8rem',
+                  background: tab === 'hospitals' ? '#1E293B' : '#F1F5F9', color: tab === 'hospitals' ? '#fff' : '#334155'
+                }}>Hospitals</button>
+              </div>
+
+              <div style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: 700 }}>{visibleUsers.length} shown</div>
+              {visibleUsers.map(u => {
+                const lowGroups = u.role === 'hospital'
+                  ? Object.entries(u.bloodInventory || {}).filter(([, units]) => units < 5)
+                  : [];
+                return (
                 <div key={u._id} style={{
                   display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                   border: '1px solid #E2E8F0', borderRadius: 10, padding: '0.6rem 0.85rem'
                 }}>
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{u.name} <span style={{ fontWeight: 500, color: '#94A3B8', fontSize: '0.72rem' }}>({u.role})</span></div>
-                    <div style={{ fontSize: '0.75rem', color: '#64748B' }}>{u.email} · {u.bloodGroup}</div>
+                    <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+                      {u.name} <span style={{ fontWeight: 500, color: '#94A3B8', fontSize: '0.72rem' }}>({u.role})</span>
+                      {u.verified && <span title="Verified" style={{ marginLeft: 4 }}>✅</span>}
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
+                      {u.email} · {u.role === 'hospital' ? (u.city || 'no city set') : u.bloodGroup}
+                    </div>
+                    {lowGroups.length > 0 && (
+                      <div style={{ fontSize: '0.7rem', color: '#991B1B', fontWeight: 700, marginTop: 3 }}>
+                        🔴 Low stock: {lowGroups.map(([bg, units]) => `${bg} (${units})`).join(', ')}
+                      </div>
+                    )}
                   </div>
-                  {u.role !== 'admin' && (
-                    <button onClick={() => handleDelete(u._id, u.name)} style={{
-                      background: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA',
-                      borderRadius: 8, padding: '0.4rem 0.7rem', fontSize: '0.75rem', fontWeight: 700
-                    }}>Delete</button>
-                  )}
+                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    {lowGroups.length > 0 && (
+                      <button onClick={() => handleNotifyLowStock(u._id, u.name)} style={{
+                        background: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA',
+                        borderRadius: 8, padding: '0.4rem 0.6rem', fontSize: '0.72rem', fontWeight: 700
+                      }}>🔔 Notify</button>
+                    )}
+                    {u.role !== 'admin' && (
+                      <button onClick={() => handleToggleVerify(u._id, u.verified)} style={{
+                        background: u.verified ? '#FEF3C7' : '#F0FDF4',
+                        color: u.verified ? '#92400E' : '#15803D',
+                        border: '1px solid ' + (u.verified ? '#FDE68A' : '#BBF7D0'),
+                        borderRadius: 8, padding: '0.4rem 0.6rem', fontSize: '0.72rem', fontWeight: 700
+                      }}>{u.verified ? 'Unverify' : 'Verify'}</button>
+                    )}
+                    {u.role !== 'admin' && (
+                      <button onClick={() => handleDelete(u._id, u.name)} style={{
+                        background: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA',
+                        borderRadius: 8, padding: '0.4rem 0.7rem', fontSize: '0.75rem', fontWeight: 700
+                      }}>Delete</button>
+                    )}
+                  </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

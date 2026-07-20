@@ -11,6 +11,7 @@ const useMongo = !!process.env.MONGODB_URI;
 let UserModel;
 let EmergencyRequestModel;
 let NotificationLogModel;
+let CampModel;
 
 if (useMongo) {
   console.log('Database: MongoDB detected in environment. Initializing Mongoose...');
@@ -26,11 +27,15 @@ if (useMongo) {
     weight: { type: Number, required: true },
     lastDonationDate: { type: String, default: '' },
     isAvailable: { type: Boolean, default: true },
-    role: { type: String, default: 'donor' }, // 'donor' or 'hospital'
+    role: { type: String, default: 'donor' }, // 'donor', 'hospital', or 'admin'
     location: {
       lat: { type: Number, required: true },
       lng: { type: Number, required: true }
-    }
+    },
+    city: { type: String, default: '' },               // hospitals: city name for search
+    verified: { type: Boolean, default: false },        // hospitals/donors: admin-verified badge
+    bloodInventory: { type: mongoose.Schema.Types.Mixed, default: {} }, // hospitals: { 'O-': 4, 'A+': 12, ... }
+    eligibility: { type: mongoose.Schema.Types.Mixed, default: null }  // donors: { answers, passed, reasons }
   }, { timestamps: true });
 
   const emergencyRequestSchema = new mongoose.Schema({
@@ -46,7 +51,24 @@ if (useMongo) {
     acceptedBy: [{ type: String }], // Array of User IDs
     notifiedDonors: [{ type: String }], // Array of User IDs notified
     currentRadius: { type: Number, default: 10 }, // current search radius in km
-    timerStartedAt: { type: Date, default: Date.now }
+    timerStartedAt: { type: Date, default: Date.now },
+    raisedBy: { type: String, default: 'hospital' }, // 'hospital' or 'guest'
+    requesterName: { type: String, default: '' },     // guest requests: who is asking
+    requesterPhone: { type: String, default: '' },
+    patientName: { type: String, default: '' },
+    reason: { type: String, default: '' }              // e.g. 'Accident', 'Surgery'
+  }, { timestamps: true });
+
+  const campSchema = new mongoose.Schema({
+    name: { type: String, required: true },
+    city: { type: String, required: true },
+    date: { type: String, required: true },
+    organizer: { type: String, default: '' },
+    registeredDonors: [{ type: String }],
+    location: {
+      lat: { type: Number, required: true },
+      lng: { type: Number, required: true }
+    }
   }, { timestamps: true });
 
   const notificationLogSchema = new mongoose.Schema({
@@ -59,6 +81,7 @@ if (useMongo) {
   UserModel = mongoose.models.User || mongoose.model('User', userSchema);
   EmergencyRequestModel = mongoose.models.EmergencyRequest || mongoose.model('EmergencyRequest', emergencyRequestSchema);
   NotificationLogModel = mongoose.models.NotificationLog || mongoose.model('NotificationLog', notificationLogSchema);
+  CampModel = mongoose.models.Camp || mongoose.model('Camp', campSchema);
 
   mongoose.connect(process.env.MONGODB_URI)
     .then(() => console.log('Database: Successfully connected to MongoDB.'))
@@ -72,18 +95,22 @@ if (useMongo) {
 // File-based Storage fallback
 const storePath = path.resolve('db_store.json');
 
+const emptyStore = () => ({ users: [], emergencyRequests: [], notificationLogs: [], camps: [] });
+
 const readStore = () => {
   try {
     if (!fs.existsSync(storePath)) {
-      const initialData = { users: [], emergencyRequests: [], notificationLogs: [] };
+      const initialData = emptyStore();
       fs.writeFileSync(storePath, JSON.stringify(initialData, null, 2));
       return initialData;
     }
     const data = fs.readFileSync(storePath, 'utf-8');
-    return JSON.parse(data || '{"users": [], "emergencyRequests": [], "notificationLogs": []}');
+    const parsed = JSON.parse(data || '{}');
+    // Backfill any collections missing from an older db_store.json (e.g. 'camps')
+    return { ...emptyStore(), ...parsed };
   } catch (error) {
     console.error('Error reading JSON DB store:', error);
-    return { users: [], emergencyRequests: [], notificationLogs: [] };
+    return emptyStore();
   }
 };
 
@@ -137,12 +164,23 @@ const normalizeId = (doc) => {
   return doc;
 };
 
+
+// Resolves the correct Mongoose model for a given collection name
+const getModel = (collectionName) => {
+  switch (collectionName) {
+    case 'users': return UserModel;
+    case 'emergencyRequests': return EmergencyRequestModel;
+    case 'camps': return CampModel;
+    default: return NotificationLogModel;
+  }
+};
+
 // Local JSON DB Operations wrapper
 const createCollectionWrapper = (collectionName) => {
   return {
     find: async (query = {}) => {
       if (useMongo && process.env.MONGODB_URI) {
-        let model = collectionName === 'users' ? UserModel : collectionName === 'emergencyRequests' ? EmergencyRequestModel : NotificationLogModel;
+        let model = getModel(collectionName);
         return normalizeId(await model.find(query).lean());
       }
       const store = readStore();
@@ -152,7 +190,7 @@ const createCollectionWrapper = (collectionName) => {
 
     findOne: async (query = {}) => {
       if (useMongo && process.env.MONGODB_URI) {
-        let model = collectionName === 'users' ? UserModel : collectionName === 'emergencyRequests' ? EmergencyRequestModel : NotificationLogModel;
+        let model = getModel(collectionName);
         return normalizeId(await model.findOne(query).lean());
       }
       const store = readStore();
@@ -163,7 +201,7 @@ const createCollectionWrapper = (collectionName) => {
 
     findById: async (id) => {
       if (useMongo && process.env.MONGODB_URI) {
-        let model = collectionName === 'users' ? UserModel : collectionName === 'emergencyRequests' ? EmergencyRequestModel : NotificationLogModel;
+        let model = getModel(collectionName);
         return normalizeId(await model.findById(id).lean());
       }
       const store = readStore();
@@ -174,7 +212,7 @@ const createCollectionWrapper = (collectionName) => {
 
     create: async (data) => {
       if (useMongo && process.env.MONGODB_URI) {
-        let model = collectionName === 'users' ? UserModel : collectionName === 'emergencyRequests' ? EmergencyRequestModel : NotificationLogModel;
+        let model = getModel(collectionName);
         const newDoc = new model(data);
         const saved = await newDoc.save();
         return normalizeId(saved.toObject());
@@ -193,7 +231,7 @@ const createCollectionWrapper = (collectionName) => {
 
     findByIdAndUpdate: async (id, update = {}, options = {}) => {
       if (useMongo && process.env.MONGODB_URI) {
-        let model = collectionName === 'users' ? UserModel : collectionName === 'emergencyRequests' ? EmergencyRequestModel : NotificationLogModel;
+        let model = getModel(collectionName);
         return normalizeId(await model.findByIdAndUpdate(id, update, { new: true, ...options }).lean());
       }
       const store = readStore();
@@ -230,7 +268,7 @@ const createCollectionWrapper = (collectionName) => {
 
     updateOne: async (query, update = {}) => {
       if (useMongo && process.env.MONGODB_URI) {
-        let model = collectionName === 'users' ? UserModel : collectionName === 'emergencyRequests' ? EmergencyRequestModel : NotificationLogModel;
+        let model = getModel(collectionName);
         return await model.updateOne(query, update);
       }
       const store = readStore();
@@ -253,7 +291,7 @@ const createCollectionWrapper = (collectionName) => {
 
     deleteMany: async (query = {}) => {
       if (useMongo && process.env.MONGODB_URI) {
-        let model = collectionName === 'users' ? UserModel : collectionName === 'emergencyRequests' ? EmergencyRequestModel : NotificationLogModel;
+        let model = getModel(collectionName);
         return await model.deleteMany(query);
       }
       const store = readStore();
@@ -267,5 +305,6 @@ const createCollectionWrapper = (collectionName) => {
 export const db = {
   User: createCollectionWrapper('users'),
   EmergencyRequest: createCollectionWrapper('emergencyRequests'),
-  NotificationLog: createCollectionWrapper('notificationLogs')
+  NotificationLog: createCollectionWrapper('notificationLogs'),
+  Camp: createCollectionWrapper('camps')
 };
