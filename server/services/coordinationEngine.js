@@ -1,4 +1,5 @@
 import { db } from '../db/db.js';
+import { sendSmsAlert } from './notifications.js';
 
 // Blood compatibility map
 // Key: Patient Blood Group, Value: List of Compatible Donor Blood Groups
@@ -93,6 +94,16 @@ export const expandCoordinationRadius = async (requestId, nextRadius, io) => {
       }, 15000);
       activeTimers.set(`${requestId}_30`, timer2);
     }
+
+    // Safety net: if still nobody found within the normal 30km catchment,
+    // widen to a statewide search once, so real-GPS testing across a large
+    // area (e.g. multiple cities) never goes permanently unnoticed.
+    if (nextRadius === 30) {
+      const timer3 = setTimeout(async () => {
+        await expandCoordinationRadius(requestId, 150, io);
+      }, 15000);
+      activeTimers.set(`${requestId}_150`, timer3);
+    }
   } catch (error) {
     console.error('[Coordination] Error expanding radius:', error);
   }
@@ -101,7 +112,8 @@ export const expandCoordinationRadius = async (requestId, nextRadius, io) => {
 export const clearCoordinationTimers = (requestId) => {
   const t20 = activeTimers.get(`${requestId}_20`);
   const t30 = activeTimers.get(`${requestId}_30`);
-  
+  const t150 = activeTimers.get(`${requestId}_150`);
+
   if (t20) {
     clearTimeout(t20);
     activeTimers.delete(`${requestId}_20`);
@@ -110,7 +122,73 @@ export const clearCoordinationTimers = (requestId) => {
     clearTimeout(t30);
     activeTimers.delete(`${requestId}_30`);
   }
+  if (t150) {
+    clearTimeout(t150);
+    activeTimers.delete(`${requestId}_150`);
+  }
   console.log(`[Coordination] Cleared timers for Request: ${requestId}`);
+};
+
+// Catches up a single donor against all currently active/pending requests.
+// Needed because a donor who registers or logs in *after* a wave has already run
+// for a request would otherwise not be notified until (if ever) the request's
+// radius happens to expand again — this checks them immediately on connect.
+export const catchUpDonor = async (donorId, io) => {
+  try {
+    const donor = await db.User.findById(donorId);
+    if (!donor || donor.role !== 'donor' || !donor.isAvailable) return;
+
+    const allRequests = await db.EmergencyRequest.find({});
+    const openRequests = allRequests.filter(r => r.status === 'active' || r.status === 'pending');
+
+    for (const request of openRequests) {
+      const notifiedAlready = request.notifiedDonors || [];
+      const acceptedAlready = request.acceptedBy || [];
+      if (notifiedAlready.includes(donorId) || acceptedAlready.includes(donorId)) continue;
+      if (!isCompatible(donor.bloodGroup, request.bloodGroup)) continue;
+      if (!isEligible(donor.lastDonationDate)) continue;
+
+      const distance = getDistance(donor.location.lat, donor.location.lng, request.location.lat, request.location.lng);
+      if (distance > (request.currentRadius || 10)) continue;
+
+      // Match found — notify immediately, same as a normal wave would
+      const updatedNotified = [...notifiedAlready, donorId];
+      await db.EmergencyRequest.findByIdAndUpdate(request._id, { notifiedDonors: updatedNotified });
+
+      await db.NotificationLog.create({
+        requestId: request._id,
+        donorId,
+        status: 'sent',
+        sentAt: new Date().toISOString()
+      });
+
+      const socketId = onlineUsers.get(donorId);
+      if (socketId) {
+        console.log(`[Coordination] Catch-up alert to newly-online donor ${donor.name} (${donorId}) for request ${request._id}`);
+        io.to(socketId).emit('emergency_alert', {
+          requestId: request._id,
+          hospitalName: request.hospitalName,
+          bloodGroup: request.bloodGroup,
+          unitsRequired: request.unitsRequired,
+          emergencyLevel: request.emergencyLevel,
+          distance: distance.toFixed(1),
+          location: request.location
+        });
+      }
+
+      io.emit(`hospital_update_${request._id}`, {
+        type: 'wave_processed',
+        radius: request.currentRadius || 10,
+        notifiedCount: 1,
+        donors: [{
+          id: donor._id, name: donor.name, phone: donor.phone, bloodGroup: donor.bloodGroup,
+          distance: distance.toFixed(1), status: 'Sent'
+        }]
+      });
+    }
+  } catch (error) {
+    console.error('[Coordination] Error in catch-up donor check:', error);
+  }
 };
 
 const processCoordinationWave = async (requestId, radius, io) => {
@@ -193,6 +271,12 @@ const processCoordinationWave = async (requestId, radius, io) => {
           distance: donor.calculatedDistance.toFixed(1),
           location: request.location
         });
+      } else {
+        // Donor isn't in the app right now — fall back to SMS (no-op unless Twilio is configured)
+        await sendSmsAlert(
+          donor.phone,
+          `LifeLink Alert: ${request.hospitalName} urgently needs ${request.bloodGroup} blood (${request.unitsRequired} unit(s)). You're ${donor.calculatedDistance.toFixed(1)}km away. Open the app to respond.`
+        );
       }
     }
 

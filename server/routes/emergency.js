@@ -7,10 +7,18 @@ const router = express.Router();
 // Raise Emergency Request
 router.post('/raise', async (req, res) => {
   try {
-    const { hospitalName, bloodGroup, unitsRequired, emergencyLevel, location } = req.body;
+    const {
+      hospitalName, bloodGroup, unitsRequired, emergencyLevel, location,
+      raisedBy = 'hospital', requesterName = '', requesterPhone = '', patientName = '', reason = ''
+    } = req.body;
 
     if (!hospitalName || !bloodGroup || !unitsRequired || !emergencyLevel || !location) {
       return res.status(400).json({ error: 'Missing required emergency fields' });
+    }
+
+    // Guest (family/individual) requests need a name + phone so donors can be reached
+    if (raisedBy === 'guest' && (!requesterName || !requesterPhone)) {
+      return res.status(400).json({ error: 'Requester name and phone are required for a personal request' });
     }
 
     const request = await db.EmergencyRequest.create({
@@ -22,11 +30,22 @@ router.post('/raise', async (req, res) => {
       status: 'pending',
       acceptedBy: [],
       notifiedDonors: [],
-      currentRadius: 10
+      currentRadius: 10,
+      raisedBy,
+      requesterName,
+      requesterPhone,
+      patientName,
+      reason
     });
 
     // Start coordinating immediately in background
-    startCoordination(request._id, req.app.get('io'));
+    const io = req.app.get('io');
+    startCoordination(request._id, io);
+
+    // Let every connected dashboard (hospital ops view) know a new request exists —
+    // previously only /accept and /close broadcast this, so freshly raised requests
+    // (especially guest/public-portal ones) never appeared until a manual refresh.
+    io.emit('emergency_list_updated');
 
     res.status(201).json({
       message: 'Emergency request registered successfully. Alert sequence initiated.',

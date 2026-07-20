@@ -1,22 +1,26 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import HospitalTrigger from './components/HospitalTrigger';
 import PhoneFrame from './components/PhoneFrame';
 import DonorApp from './components/DonorApp';
 import AdminPanel from './components/AdminPanel';
+import GuestRequestForm from './components/GuestRequestForm';
+import BloodStatsPanel from './components/BloodStatsPanel';
+import NearbyMap from './components/NearbyMap';
+import LandingPage from './components/LandingPage';
 import './styles/app.css';
 
-const MainLayout = () => {
-  const { seedDatabase, notificationMsg, socket } = useApp();
+const MainLayout = ({ onBackToLanding, initialTab = 'ops' }) => {
+  const { seedDatabase, notificationMsg, socket, user, logout } = useApp();
   const [showAdmin, setShowAdmin] = useState(false);
+  const [activeTab, setActiveTab] = useState(initialTab); // 'ops' | 'portal'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden' }}>
-      
-      {/* Root Application Header */}
+
       <header className="root-header">
-        <div className="root-logo">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" style={{ color: 'var(--primary)' }}>
+        <div className="root-logo" style={{ cursor: 'pointer' }} onClick={onBackToLanding} title="Back to home">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
             <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z" />
           </svg>
           LifeLink
@@ -24,16 +28,11 @@ const MainLayout = () => {
         </div>
 
         <div className="demo-controls">
-          {/* Socket status */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', fontWeight: 600 }}>
-            <span style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              backgroundColor: socket?.connected ? 'var(--success)' : '#94A3B8',
-              boxShadow: socket?.connected ? '0 0 8px var(--success)' : 'none'
-            }}></span>
-            {socket?.connected ? 'Socket Connected' : 'Connecting WebSocket...'}
+          <div className={`pulse-indicator ${socket?.connected ? '' : 'offline'}`}>
+            <svg viewBox="0 0 46 20">
+              <path className="pulse-line" d="M0,10 L12,10 L16,2 L20,18 L24,10 L46,10" />
+            </svg>
+            {socket?.connected ? 'Live' : 'Connecting...'}
           </div>
 
           <button className="btn-demo-action seed" onClick={seedDatabase}>
@@ -43,6 +42,17 @@ const MainLayout = () => {
             Seed Demo Data
           </button>
 
+          <div className="tab-switcher">
+            <button onClick={() => setActiveTab('ops')} className={activeTab === 'ops' ? 'active' : ''}>Emergency Ops</button>
+            <button onClick={() => setActiveTab('portal')} className={activeTab === 'portal' ? 'active' : ''}>Public Portal</button>
+          </div>
+
+          {user ? (
+            <button className="btn-demo-action" onClick={logout}>Logout ({user.name.split(' ')[0]})</button>
+          ) : (
+            <button className="btn-demo-action" onClick={onBackToLanding}>Login / Sign Up</button>
+          )}
+
           <button className="btn-demo-action" onClick={() => setShowAdmin(true)}>
             🛡️ Admin
           </button>
@@ -51,33 +61,34 @@ const MainLayout = () => {
 
       {showAdmin && <AdminPanel onClose={() => setShowAdmin(false)} />}
 
-      {/* Split Screen Layout */}
-      <main className="demo-container">
-        <HospitalTrigger />
-        <section className="phone-section">
-          <PhoneFrame>
-            <DonorApp />
-          </PhoneFrame>
-        </section>
+      <main className={`demo-container ${activeTab === 'portal' ? 'portal-view' : ''}`}>
+        {activeTab === 'ops' ? (
+          <>
+            <HospitalTrigger />
+            <section className="phone-section">
+              <PhoneFrame>
+                <DonorApp />
+              </PhoneFrame>
+            </section>
+          </>
+        ) : (
+          <div className="portal-content">
+            <BloodStatsPanel />
+            <div className="portal-grid">
+              <GuestRequestForm />
+              <NearbyMap />
+            </div>
+          </div>
+        )}
       </main>
 
-      {/* Toast Banner Notifications */}
       {notificationMsg && (
         <div style={{
-          position: 'fixed',
-          bottom: '24px',
-          left: '24px',
+          position: 'fixed', bottom: '24px', left: '24px',
           backgroundColor: notificationMsg.type === 'success' ? '#065F46' : notificationMsg.type === 'error' ? '#991B1B' : '#1E293B',
-          color: '#FFFFFF',
-          padding: '12px 24px',
-          borderRadius: '8px',
-          boxShadow: '0 10px 25px rgba(0, 0, 0, 0.25)',
-          zIndex: 9999,
-          fontSize: '0.9rem',
-          fontWeight: 600,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
+          color: '#FFFFFF', padding: '12px 24px', borderRadius: '8px',
+          boxShadow: '0 10px 25px rgba(0, 0, 0, 0.25)', zIndex: 9999,
+          fontSize: '0.9rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px',
           animation: 'slideIn 0.3s ease-out'
         }}>
           {notificationMsg.type === 'success' && (
@@ -90,7 +101,6 @@ const MainLayout = () => {
         </div>
       )}
 
-      {/* Slide in animation for toast */}
       <style>{`
         @keyframes slideIn {
           from { transform: translateY(100px); opacity: 0; }
@@ -101,10 +111,34 @@ const MainLayout = () => {
   );
 };
 
+// Decides landing vs main app. Auto-skips landing if a session is already restored.
+const RootRouter = () => {
+  const { user, token } = useApp();
+  const [view, setView] = useState('landing'); // 'landing' | 'main'
+  const [initialTab, setInitialTab] = useState('ops');
+
+  // If a token restores a logged-in session (page refresh), don't force the
+  // landing page again mid-session.
+  useEffect(() => {
+    if (token && user) setView('main');
+  }, [token, user]);
+
+  if (view === 'landing') {
+    return (
+      <LandingPage
+        onEnterApp={() => { setInitialTab('ops'); setView('main'); }}
+        onGuestPortal={() => { setInitialTab('portal'); setView('main'); }}
+      />
+    );
+  }
+
+  return <MainLayout onBackToLanding={() => setView('landing')} initialTab={initialTab} />;
+};
+
 function App() {
   return (
     <AppProvider>
-      <MainLayout />
+      <RootRouter />
     </AppProvider>
   );
 }
